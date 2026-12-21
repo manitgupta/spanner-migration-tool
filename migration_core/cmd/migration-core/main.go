@@ -38,9 +38,7 @@ type healthResponse struct {
 }
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
 	cfg, err := parseConfig(os.Args[1:], os.Getenv, os.Stderr)
@@ -53,6 +51,7 @@ func main() {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
 	if err := run(ctx, cfg, logger); err != nil {
 		stop()
 		logger.Error("server exited with error", "error", err)
@@ -63,7 +62,7 @@ func main() {
 
 func run(ctx context.Context, cfg config, logger *slog.Logger) error {
 	if cfg.MigrateSchema {
-		return fmt.Errorf("--migrate-schema requires internal/store (implemented in PR 1.3)")
+		return fmt.Errorf("--migrate-schema is not implemented yet")
 	}
 
 	ln, err := net.Listen("tcp", ":"+cfg.Port)
@@ -77,9 +76,10 @@ func serve(ctx context.Context, ln net.Listener, cfg config, logger *slog.Logger
 	srv := &http.Server{
 		Handler:           newMux(cfg.Mode, logger),
 		ReadHeaderTimeout: 30 * time.Second,
-		ReadTimeout:       5 * time.Minute,
-		WriteTimeout:      5 * time.Minute,
-		IdleTimeout:       120 * time.Second,
+		// Accommodates long-lived MCP tool and Cloud Tasks handlers.
+		ReadTimeout:  5 * time.Minute,
+		WriteTimeout: 5 * time.Minute,
+		IdleTimeout:  120 * time.Second,
 	}
 
 	attrs := []any{
@@ -106,7 +106,7 @@ func serve(ctx context.Context, ln net.Listener, cfg config, logger *slog.Logger
 	select {
 	case <-ctx.Done():
 		logger.Info("shutting down migration-core server", "mode", cfg.Mode)
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	case err := <-errCh:

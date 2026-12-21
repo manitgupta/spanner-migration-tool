@@ -11,10 +11,6 @@ linters:
     - gocritic
     - misspell
     - revive
-  settings:
-    gocritic:
-      disabled-checks:
-        - ifElseChain
   exclusions:
     rules:
       - path: _test\.go

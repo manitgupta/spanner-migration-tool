@@ -4,11 +4,13 @@ Migration Core is the deterministic control plane for live data migrations to Cl
 
 ## Modes
 
-The `migration-core` binary runs in one of three modes:
+> **Scaffold status:** Currently only `GET /api/v1/health` is served. The MCP endpoint, approval UI, task callbacks, and `--migrate-schema` DDL runner land in follow-up PRs.
 
-- `--mode=core` (default): Serves the Migration Core MCP endpoint (`POST /mcp`), read-only status/health endpoints (`GET /api/v1/*`), and Cloud Tasks callbacks (`POST /internal/tasks/advance`).
-- `--mode=approver`: Serves the separate IAP-protected human approval UI (`/approve/{token}`) and health endpoint (`GET /api/v1/health`).
-- `--migrate-schema`: Applies idempotent Spanner metadata DDL (`Migrations`, `Operations`, `PendingApprovals`, indexes, and `approver_role` FGAC grants) and exits.
+The `migration-core` binary is structured around three modes:
+
+- `--mode=core` (default): Serves `GET /api/v1/health` today; will serve the Migration Core MCP endpoint (`POST /mcp`), read-only status endpoints (`GET /api/v1/*`), and Cloud Tasks callbacks (`POST /internal/tasks/advance`).
+- `--mode=approver`: Serves `GET /api/v1/health` today; will serve the separate IAP-protected human approval UI (`/approve/{token}`).
+- `--migrate-schema`: Reserved for applying idempotent Spanner metadata DDL (`Migrations`, `Operations`, `PendingApprovals`, indexes, and `approver_role` FGAC grants) and exiting.
 
 ## Configuration
 
@@ -33,6 +35,6 @@ The `migration-core` binary runs in one of three modes:
 cd migration_core
 make lint
 make test
-make test-emulator
+make test-omni
 make build
 ```

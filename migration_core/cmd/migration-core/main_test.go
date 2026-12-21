@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -77,8 +78,8 @@ func TestRunMigrateSchema(t *testing.T) {
 
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	err := run(context.Background(), config{MigrateSchema: true}, logger)
-	if err == nil {
-		t.Fatal("run(--migrate-schema) expected error, got nil")
+	if err == nil || !strings.Contains(err.Error(), "not implemented yet") {
+		t.Fatalf("run(--migrate-schema) err = %v, want substring %q", err, "not implemented yet")
 	}
 }
 

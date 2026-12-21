@@ -17,6 +17,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,17 +43,36 @@ func TestParseConfig(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		args    []string
-		env     func() map[string]string
-		want    config
-		wantErr bool
+		name            string
+		args            []string
+		env             func() map[string]string
+		want            config
+		wantErrContains string
 	}{
 		{
 			name: "default core oob mode trims trailing slash",
 			env: func() map[string]string {
 				e := baseCoreEnv()
 				e["CORE_APPROVER_BASE_URL"] = "https://approver.example.com/"
+				return e
+			},
+			want: config{
+				Mode:            modeCore,
+				Port:            "8080",
+				ProjectID:       "my-proj",
+				Region:          "us-central1",
+				SpannerInstance: "my-inst",
+				SpannerDatabase: "my-meta-db",
+				ApprovalMode:    approvalModeOOB,
+				ApproverBaseURL: "https://approver.example.com",
+				ApprovalTTL:     15 * time.Minute,
+			},
+		},
+		{
+			name: "CORE_PROJECT_ID takes precedence over GOOGLE_CLOUD_PROJECT",
+			env: func() map[string]string {
+				e := baseCoreEnv()
+				e["GOOGLE_CLOUD_PROJECT"] = "other-proj"
 				return e
 			},
 			want: config{
@@ -91,7 +111,7 @@ func TestParseConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "approver mode via CORE_SERVER_MODE env",
+			name: "approver mode via CORE_SERVER_MODE env leaves core fields zero",
 			env: func() map[string]string {
 				return map[string]string{
 					"CORE_SERVER_MODE":           "approver",
@@ -110,13 +130,11 @@ func TestParseConfig(t *testing.T) {
 				SpannerInstance:     "my-inst",
 				SpannerDatabase:     "meta-db",
 				SpannerDatabaseRole: "approver_role",
-				ApprovalMode:        approvalModeOOB,
-				ApprovalTTL:         15 * time.Minute,
 				IAPAudience:         "/projects/123/global/backendServices/456",
 			},
 		},
 		{
-			name: "migrate-schema mode skips server-only checks",
+			name: "migrate-schema mode skips server-only fields",
 			args: []string{"--migrate-schema"},
 			env: func() map[string]string {
 				return map[string]string{
@@ -128,13 +146,10 @@ func TestParseConfig(t *testing.T) {
 			want: config{
 				Mode:            modeCore,
 				MigrateSchema:   true,
-				Port:            "8080",
 				ProjectID:       "my-proj",
 				Region:          "us-central1",
 				SpannerInstance: "my-inst",
 				SpannerDatabase: "my-meta-db",
-				ApprovalMode:    approvalModeOOB,
-				ApprovalTTL:     15 * time.Minute,
 			},
 		},
 		{
@@ -202,16 +217,25 @@ func TestParseConfig(t *testing.T) {
 				delete(e, "CORE_APPROVER_BASE_URL")
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "CORE_APPROVER_BASE_URL is required",
 		},
 		{
-			name: "oob mode rejects invalid approver base url",
+			name: "oob mode rejects non-http approver base url",
 			env: func() map[string]string {
 				e := baseCoreEnv()
 				e["CORE_APPROVER_BASE_URL"] = "ftp://bad.example.com"
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "valid http(s) URL",
+		},
+		{
+			name: "oob mode rejects hostless approver base url",
+			env: func() map[string]string {
+				e := baseCoreEnv()
+				e["CORE_APPROVER_BASE_URL"] = "https://"
+				return e
+			},
+			wantErrContains: "valid http(s) URL",
 		},
 		{
 			name: "invalid approval mode",
@@ -220,7 +244,7 @@ func TestParseConfig(t *testing.T) {
 				e["CORE_APPROVAL_MODE"] = "magic"
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "CORE_APPROVAL_MODE",
 		},
 		{
 			name: "approver mode missing iap audience",
@@ -232,7 +256,7 @@ func TestParseConfig(t *testing.T) {
 					"CORE_SPANNER_DATABASE": "my-meta-db",
 				}
 			},
-			wantErr: true,
+			wantErrContains: "CORE_IAP_AUDIENCE",
 		},
 		{
 			name: "approval ttl below 1m",
@@ -241,7 +265,7 @@ func TestParseConfig(t *testing.T) {
 				e["CORE_APPROVAL_TTL"] = "30s"
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "CORE_APPROVAL_TTL",
 		},
 		{
 			name: "approval ttl above 24h",
@@ -250,7 +274,7 @@ func TestParseConfig(t *testing.T) {
 				e["CORE_APPROVAL_TTL"] = "25h"
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "CORE_APPROVAL_TTL",
 		},
 		{
 			name: "approval ttl unparseable",
@@ -259,19 +283,43 @@ func TestParseConfig(t *testing.T) {
 				e["CORE_APPROVAL_TTL"] = "not-a-duration"
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "CORE_APPROVAL_TTL",
 		},
 		{
-			name:    "invalid mode",
-			args:    []string{"--mode=invalid"},
-			env:     baseCoreEnv,
-			wantErr: true,
+			name:            "invalid mode flag",
+			args:            []string{"--mode=invalid"},
+			env:             baseCoreEnv,
+			wantErrContains: "--mode / CORE_SERVER_MODE",
 		},
 		{
-			name:    "unexpected positional args",
-			args:    []string{"extra"},
-			env:     baseCoreEnv,
-			wantErr: true,
+			name: "invalid CORE_SERVER_MODE env",
+			env: func() map[string]string {
+				e := baseCoreEnv()
+				e["CORE_SERVER_MODE"] = "invalid"
+				return e
+			},
+			wantErrContains: "--mode / CORE_SERVER_MODE",
+		},
+		{
+			name:            "unknown flag",
+			args:            []string{"--unknown"},
+			env:             baseCoreEnv,
+			wantErrContains: "parse flags",
+		},
+		{
+			name:            "unexpected positional args",
+			args:            []string{"extra"},
+			env:             baseCoreEnv,
+			wantErrContains: "unexpected positional arguments",
+		},
+		{
+			name: "missing project id",
+			env: func() map[string]string {
+				e := baseCoreEnv()
+				delete(e, "CORE_PROJECT_ID")
+				return e
+			},
+			wantErrContains: "missing required configuration",
 		},
 		{
 			name: "missing spanner instance",
@@ -280,7 +328,16 @@ func TestParseConfig(t *testing.T) {
 				delete(e, "CORE_SPANNER_INSTANCE")
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "missing required configuration",
+		},
+		{
+			name: "missing spanner database",
+			env: func() map[string]string {
+				e := baseCoreEnv()
+				delete(e, "CORE_SPANNER_DATABASE")
+				return e
+			},
+			wantErrContains: "missing required configuration",
 		},
 		{
 			name: "invalid two person bool",
@@ -289,16 +346,34 @@ func TestParseConfig(t *testing.T) {
 				e["CORE_REQUIRE_TWO_PERSON_APPROVAL"] = "maybe"
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "CORE_REQUIRE_TWO_PERSON_APPROVAL",
 		},
 		{
-			name: "invalid port",
+			name: "port above range",
 			env: func() map[string]string {
 				e := baseCoreEnv()
 				e["PORT"] = "70000"
 				return e
 			},
-			wantErr: true,
+			wantErrContains: "PORT",
+		},
+		{
+			name: "port zero",
+			env: func() map[string]string {
+				e := baseCoreEnv()
+				e["PORT"] = "0"
+				return e
+			},
+			wantErrContains: "PORT",
+		},
+		{
+			name: "port non-numeric",
+			env: func() map[string]string {
+				e := baseCoreEnv()
+				e["PORT"] = "abc"
+				return e
+			},
+			wantErrContains: "PORT",
 		},
 	}
 
@@ -306,9 +381,12 @@ func TestParseConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := parseConfig(tc.args, mapGetenv(tc.env()), nil)
-			if tc.wantErr {
+			if tc.wantErrContains != "" {
 				if err == nil {
-					t.Fatalf("parseConfig() expected error, got nil (%+v)", got)
+					t.Fatalf("parseConfig() expected error containing %q, got nil (%+v)", tc.wantErrContains, got)
+				}
+				if !strings.Contains(err.Error(), tc.wantErrContains) {
+					t.Fatalf("parseConfig() error = %q, want substring %q", err.Error(), tc.wantErrContains)
 				}
 				return
 			}

@@ -56,9 +56,6 @@ type config struct {
 }
 
 func parseConfig(args []string, getenv func(string) string, usageOut io.Writer) (config, error) {
-	if getenv == nil {
-		getenv = func(string) string { return "" }
-	}
 	if usageOut == nil {
 		usageOut = io.Discard
 	}
@@ -79,20 +76,15 @@ func parseConfig(args []string, getenv func(string) string, usageOut io.Writer) 
 	cfg := config{
 		Mode:                strings.ToLower(strings.TrimSpace(*modeFlag)),
 		MigrateSchema:       *migrateSchema,
-		Port:                firstNonEmpty(getenv("PORT"), defaultPort),
 		ProjectID:           firstNonEmpty(getenv("CORE_PROJECT_ID"), getenv("GOOGLE_CLOUD_PROJECT")),
 		Region:              firstNonEmpty(getenv("CORE_REGION"), defaultRegion),
 		SpannerInstance:     strings.TrimSpace(getenv("CORE_SPANNER_INSTANCE")),
 		SpannerDatabase:     firstNonEmpty(getenv("CORE_SPANNER_DATABASE"), getenv("CORE_SPANNER_METADATA_DB")),
 		SpannerDatabaseRole: strings.TrimSpace(getenv("CORE_SPANNER_DATABASE_ROLE")),
-		ApprovalMode:        strings.ToLower(firstNonEmpty(getenv("CORE_APPROVAL_MODE"), approvalModeOOB)),
-		ApproverBaseURL:     strings.TrimRight(strings.TrimSpace(getenv("CORE_APPROVER_BASE_URL")), "/"),
-		ApprovalTTL:         defaultApprovalTTL,
-		IAPAudience:         strings.TrimSpace(getenv("CORE_IAP_AUDIENCE")),
 	}
 
 	if cfg.Mode != modeCore && cfg.Mode != modeApprover {
-		return config{}, fmt.Errorf("invalid --mode %q (want %q or %q)", *modeFlag, modeCore, modeApprover)
+		return config{}, fmt.Errorf("invalid --mode / CORE_SERVER_MODE %q (want %q or %q)", *modeFlag, modeCore, modeApprover)
 	}
 
 	if cfg.ProjectID == "" || cfg.SpannerInstance == "" || cfg.SpannerDatabase == "" {
@@ -106,6 +98,7 @@ func parseConfig(args []string, getenv func(string) string, usageOut io.Writer) 
 		return cfg, nil
 	}
 
+	cfg.Port = firstNonEmpty(getenv("PORT"), defaultPort)
 	portNum, err := strconv.Atoi(cfg.Port)
 	if err != nil || portNum < 1 || portNum > 65535 {
 		return config{}, fmt.Errorf("PORT must be an integer between 1 and 65535 (got %q)", cfg.Port)
@@ -118,22 +111,30 @@ func parseConfig(args []string, getenv func(string) string, usageOut io.Writer) 
 	cfg.RequireTwoPersonApproval = requireTwoPerson
 
 	if cfg.Mode == modeApprover {
+		cfg.IAPAudience = strings.TrimSpace(getenv("CORE_IAP_AUDIENCE"))
 		if cfg.IAPAudience == "" {
 			return config{}, fmt.Errorf("approver mode requires CORE_IAP_AUDIENCE")
 		}
 		return cfg, nil
 	}
 
+	cfg.ApprovalMode = strings.ToLower(firstNonEmpty(getenv("CORE_APPROVAL_MODE"), approvalModeOOB))
 	switch cfg.ApprovalMode {
 	case approvalModeOOB:
-		if err := validateHTTPURL("CORE_APPROVER_BASE_URL", cfg.ApproverBaseURL); err != nil {
-			return config{}, err
+		cfg.ApproverBaseURL = strings.TrimRight(strings.TrimSpace(getenv("CORE_APPROVER_BASE_URL")), "/")
+		if cfg.ApproverBaseURL == "" {
+			return config{}, fmt.Errorf("CORE_APPROVER_BASE_URL is required when CORE_APPROVAL_MODE=%s", approvalModeOOB)
+		}
+		u, err := url.Parse(cfg.ApproverBaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return config{}, fmt.Errorf("CORE_APPROVER_BASE_URL must be a valid http(s) URL (got %q)", cfg.ApproverBaseURL)
 		}
 	case approvalModeBoolean:
 	default:
 		return config{}, fmt.Errorf("CORE_APPROVAL_MODE must be %q or %q (got %q)", approvalModeOOB, approvalModeBoolean, cfg.ApprovalMode)
 	}
 
+	cfg.ApprovalTTL = defaultApprovalTTL
 	if rawTTL := strings.TrimSpace(getenv("CORE_APPROVAL_TTL")); rawTTL != "" {
 		ttl, err := time.ParseDuration(rawTTL)
 		if err != nil || ttl < minApprovalTTL || ttl > maxApprovalTTL {
@@ -143,17 +144,6 @@ func parseConfig(args []string, getenv func(string) string, usageOut io.Writer) 
 	}
 
 	return cfg, nil
-}
-
-func validateHTTPURL(name, raw string) error {
-	if raw == "" {
-		return fmt.Errorf("%s is required when CORE_APPROVAL_MODE=%s", name, approvalModeOOB)
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%s must be a valid http(s) URL (got %q)", name, raw)
-	}
-	return nil
 }
 
 func parseBoolEnv(raw, name string) (bool, error) {
